@@ -1,9 +1,14 @@
 """Agent Executor — Handles task execution within agent sandboxes."""
 
 import asyncio
+import logging
 import time
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
+
+from src.common.metrics import metrics
+
+logger = logging.getLogger(__name__)
 
 
 class AgentExecutor:
@@ -14,6 +19,12 @@ class AgentExecutor:
         self._results: Dict[str, Any] = {}
 
     async def execute(self, agent_id: str, task: Dict[str, Any], handler: Callable) -> str:
+        hname = getattr(handler, "__name__", str(handler))
+        if ".." in hname or "/" in hname or "\\" in hname:
+            logger.warning(f"Path traversal blocked in handler name: '{hname}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError("Invalid handler name: " + hname)
+
         execution_id = str(uuid4())
         async with self._semaphore:
             task_obj = asyncio.create_task(

@@ -1,10 +1,15 @@
 """Agent Registry — Manages agent lifecycle and metadata."""
 
 import json
+import logging
 import time
 import uuid
 from enum import Enum
 from typing import Any, Dict, List, Optional
+
+from src.common.metrics import metrics
+
+logger = logging.getLogger(__name__)
 
 
 class AgentStatus(Enum):
@@ -21,8 +26,35 @@ class AgentRegistry:
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._cache: Dict[str, Dict[str, Any]] = {}
+
+    def build_artifact_path(self, agent_id: str, filename: str) -> str:
+        """Builds a safe, sanitized local plugin metadata/artifact path."""
+        if ".." in agent_id or "/" in agent_id or "\\" in agent_id:
+            logger.warning(f"Path traversal blocked: invalid agent_id '{agent_id}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in agent_id: {agent_id}")
+        if ".." in filename or "/" in filename or "\\" in filename:
+            logger.warning(f"Path traversal blocked: invalid filename '{filename}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in filename: {filename}")
+
+        agent = self.get(agent_id)
+        if not agent:
+            raise ValueError(f"Agent {agent_id} not found")
+
+        return f"artifacts/{agent['type']}/{agent_id}/{filename}"
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
+        if ".." in name or "/" in name or "\\" in name:
+            logger.warning(f"Path traversal blocked in name: '{name}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in name: {name}")
+        if ".." in agent_type or "/" in agent_type or "\\" in agent_type:
+            logger.warning(f"Path traversal blocked in agent_type: '{agent_type}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in agent_type: {agent_type}")
+
         agent_id = str(uuid.uuid4())
         timestamp = time.time()
         self._agents[agent_id] = {
@@ -40,10 +72,28 @@ class AgentRegistry:
         if group not in self._index:
             self._index[group] = []
         self._index[group].append(agent_id)
+
+        if agent_id in self._cache:
+            del self._cache[agent_id]
+
         return agent_id
 
     def get(self, agent_id: str) -> Optional[Dict[str, Any]]:
-        return self._agents.get(agent_id)
+        if ".." in agent_id or "/" in agent_id or "\\" in agent_id:
+            logger.warning(f"Path traversal blocked in agent_id: '{agent_id}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in agent_id: {agent_id}")
+
+        if agent_id in self._cache:
+            return self._cache[agent_id]
+
+        agent = self._agents.get(agent_id)
+        if agent:
+            if ".." in agent["name"] or ".." in agent["type"]:
+                logger.error(f"Metadata invariant violation in registered agent {agent_id}")
+                raise ValueError("Path traversal detected in agent metadata")
+            self._cache[agent_id] = agent
+        return agent
 
     def list(self, status: Optional[AgentStatus] = None, group: Optional[str] = None) -> List[Dict[str, Any]]:
         agents = self._agents.values()
@@ -55,19 +105,44 @@ class AgentRegistry:
         return list(agents)
 
     def update_status(self, agent_id: str, status: AgentStatus) -> bool:
+        if ".." in agent_id or "/" in agent_id or "\\" in agent_id:
+            logger.warning(f"Path traversal blocked in agent_id during update: '{agent_id}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in agent_id: {agent_id}")
+
         if agent_id not in self._agents:
             return False
+
+        agent = self._agents[agent_id]
+        if ".." in agent["name"] or ".." in agent["type"]:
+            logger.error(f"Metadata invariant violation in registered agent {agent_id} during update")
+            raise ValueError("Path traversal detected in agent metadata")
+
         self._agents[agent_id]["status"] = status.value
         self._agents[agent_id]["updated_at"] = time.time()
+
+        if agent_id in self._cache:
+            del self._cache[agent_id]
+
         return True
 
     def delete(self, agent_id: str) -> bool:
+        if ".." in agent_id or "/" in agent_id or "\\" in agent_id:
+            logger.warning(f"Path traversal blocked in agent_id during deletion: '{agent_id}'")
+            metrics.increment("registry.path_traversal_blocked")
+            raise ValueError(f"Path traversal detected in agent_id: {agent_id}")
+
         if agent_id not in self._agents:
             return False
+
         agent = self._agents.pop(agent_id)
         group = agent["type"].split(".")[0]
         if group in self._index and agent_id in self._index[group]:
             self._index[group].remove(agent_id)
+
+        if agent_id in self._cache:
+            del self._cache[agent_id]
+
         return True
 
     def count(self) -> int:
