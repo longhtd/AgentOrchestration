@@ -31,6 +31,15 @@ class TestMetricsCollector:
         duration = self.metrics.stop_timer("operation")
         assert duration > 0.005
 
+    def test_gauge_non_finite(self):
+        import math
+        with pytest.raises(ValueError, match="Gauge value must be finite"):
+            self.metrics.gauge("invalid.nan", float("nan"))
+        with pytest.raises(ValueError, match="Gauge value must be finite"):
+            self.metrics.gauge("invalid.inf", float("inf"))
+        with pytest.raises(ValueError, match="Gauge value must be finite"):
+            self.metrics.gauge("invalid.neginf", float("-inf"))
+
 # 2019-07-16T09:29:21 update
 
 # 2019-09-09T13:35:42 update
