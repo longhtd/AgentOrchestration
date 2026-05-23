@@ -2,7 +2,10 @@
 
 import os
 import tempfile
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None
 from typing import Dict, Optional
 from pathlib import Path
 
@@ -20,7 +23,25 @@ class AgentSandbox:
         self._sandboxes: Dict[str, Path] = {}
 
     def create(self, agent_id: str, limits: Optional[ResourceLimits] = None) -> Path:
-        sandbox_path = self.base_path / agent_id
+        if not agent_id:
+            raise ValueError("agent_id cannot be empty")
+        
+        if "/" in agent_id or "\\" in agent_id or "\0" in agent_id:
+            raise ValueError("agent_id cannot contain path separators or null bytes")
+            
+        if ".." in agent_id.replace("\\", "/").split("/"):
+            raise ValueError("agent_id cannot contain parent directory segments")
+            
+        abs_base = self.base_path.resolve()
+        sandbox_path = (self.base_path / agent_id).resolve()
+        
+        try:
+            rel = sandbox_path.relative_to(abs_base)
+            if rel.as_posix() == ".":
+                raise ValueError("agent_id cannot resolve to the base path")
+        except ValueError:
+            raise ValueError("agent_id resolved path must remain under base_path")
+            
         sandbox_path.mkdir(parents=True, exist_ok=True)
         self._sandboxes[agent_id] = sandbox_path
         return sandbox_path
@@ -37,6 +58,8 @@ class AgentSandbox:
         return self._sandboxes.get(agent_id)
 
     def apply_limits(self, agent_id: str, limits: ResourceLimits) -> None:
+        if not resource:
+            return
         try:
             resource.setrlimit(resource.RLIMIT_CPU, (limits.cpu_time, limits.cpu_time))
             mem_bytes = limits.memory_mb * 1024 * 1024
